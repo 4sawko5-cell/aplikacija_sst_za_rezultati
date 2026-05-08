@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="sl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PWA Organizator Tekmovanj</title>
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="description" content="PWA aplikacija za organizacijo šolskih športnih tekmovanj." />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="hero">
+      <div>
+        <h1>PWA organizator tekmovanj</h1>
+        <p>Vnos ekip, samodejni sistem tekmovanja, sprotni rezultati, poročilo in deljenje na telefonu.</p>
+      </div>
+      <div class="hero-actions">
+        <button id="installBtn" class="secondary" disabled>Namesti aplikacijo</button>
+        <button id="resetStorageBtn" class="secondary">Počisti lokalne podatke</button>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>Osnovne nastavitve</h2>
+      <div class="grid cols-4">
+        <label>
+          <span>Naziv tekmovanja</span>
+          <input id="eventName" type="text" />
+        </label>
+        <label>
+          <span>Šport</span>
+          <select id="sport"></select>
+        </label>
+        <label>
+          <span>Datum</span>
+          <input id="date" type="text" placeholder="npr. 11. 5. 2026" />
+        </label>
+        <label>
+          <span>Lokacija</span>
+          <input id="location" type="text" placeholder="npr. Šempeter pri Gorici" />
+        </label>
+        <label>
+          <span>Začetek</span>
+          <input id="startTime" type="time" />
+        </label>
+        <label>
+          <span>Število igrišč</span>
+          <input id="courts" type="number" min="1" />
+        </label>
+        <label>
+          <span>Trajanje tekme (min)</span>
+          <input id="matchDuration" type="number" min="1" />
+        </label>
+        <label>
+          <span>Pavza med tekmami (min)</span>
+          <input id="breakMinutes" type="number" min="0" />
+        </label>
+      </div>
+      <div class="inline-group" id="allowDrawsWrap">
+        <span>Neodločen rezultat</span>
+        <label><input type="radio" name="allowDraws" value="false" checked /> Ni dovoljen</label>
+        <label><input type="radio" name="allowDraws" value="true" /> Dovoljen</label>
+      </div>
+      <p class="info" id="sportInfo"></p>
+      <p class="hint">Za PWA namestitev odpri aplikacijo prek HTTPS povezave in jo dodaj na začetni zaslon. Podatki se shranjujejo lokalno na napravi.</p>
+    </section>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="girls">Deklice</button>
+      <button class="tab" data-tab="boys">Dečki</button>
+    </nav>
+
+    <main class="content-grid">
+      <section class="stack">
+        <article class="card">
+          <h2>Nastavitve kategorije</h2>
+          <div class="grid cols-1">
+            <label>
+              <span>Naziv kategorije</span>
+              <input id="categoryName" type="text" />
+            </label>
+            <label>
+              <span>Seznam ekip (vsaka ekipa v svoji vrstici)</span>
+              <textarea id="teamsText" rows="10" placeholder="OSNOVNA ŠOLA A&#10;OSNOVNA ŠOLA B&#10;OSNOVNA ŠOLA C"></textarea>
+            </label>
+          </div>
+          <div class="inline-actions">
+            <button id="generateSystemBtn">Ustvari optimalen sistem</button>
+            <button id="resetResultsBtn" class="secondary">Ponastavi rezultate</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h2>Hiter pregled</h2>
+          <div class="stats">
+            <div class="stat"><span>Ekipe</span><strong id="statTeams">0</strong></div>
+            <div class="stat"><span>Predlagan sistem</span><strong id="statSystem">Še ni ustvarjeno</strong></div>
+            <div class="stat"><span>Zaključene tekme</span><strong id="statFinished">0 / 0</strong></div>
+          </div>
+          <div id="shareStatus" class="hint"></div>
+        </article>
+
+        <article class="card">
+          <h2>Izvoz in deljenje poročila</h2>
+          <p class="hint">Aplikacija pripravi dokument in nato odpre sistemsko deljenje. Na telefonu lahko izbereš Gmail, Mail ali drugo aplikacijo.</p>
+          <div class="inline-actions">
+            <button id="downloadReportBtn">Prenesi poročilo</button>
+            <button id="shareReportBtn" class="secondary">Deli poročilo</button>
+          </div>
+        </article>
+      </section>
+
+      <section class="stack">
+        <article class="card">
+          <h2>Predlagan sistem tekmovanja</h2>
+          <p id="systemLabel" class="strong">Najprej vnesi ekipe in klikni ustvarjanje sistema.</p>
+          <ul id="systemNotes" class="notes"></ul>
+        </article>
+
+        <article class="card" id="groupStandingsCard" hidden>
+          <h2>Skupine</h2>
+          <div id="groupStandings"></div>
+        </article>
+
+        <article class="card" id="mainStandingsCard" hidden>
+          <h2>Trenutna lestvica</h2>
+          <div id="mainStandings"></div>
+        </article>
+
+        <article class="card" id="matchesCard" hidden>
+          <h2>Razpored tekem in vpis rezultatov</h2>
+          <div id="matchesList" class="stack-sm"></div>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

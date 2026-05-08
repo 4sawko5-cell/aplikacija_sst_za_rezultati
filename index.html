@@ -1,0 +1,910 @@
+const SPORTS = ["odbojka", "odbojka na mivki", "nogomet", "rokomet", "košarka"];
+const STORAGE_KEY = "sportna_tekmovanja_pwa_v2";
+
+const initialSettings = {
+  eventName: "Šolsko športno tekmovanje",
+  sport: "odbojka na mivki",
+  date: "",
+  location: "",
+  courts: 2,
+  matchDuration: 55,
+  breakMinutes: 15,
+  startTime: "09:00",
+  allowDraws: false,
+};
+
+const initialCategories = [
+  {
+    id: "girls",
+    label: "Deklice",
+    name: "Deklice",
+    teamsText: "",
+    teams: [],
+    matches: [],
+    systemType: null,
+    systemLabel: "",
+    systemNotes: [],
+  },
+  {
+    id: "boys",
+    label: "Dečki",
+    name: "Dečki",
+    teamsText: "",
+    teams: [],
+    matches: [],
+    systemType: null,
+    systemLabel: "",
+    systemNotes: [],
+  },
+];
+
+const state = {
+  settings: readPersistedState().settings,
+  categories: readPersistedState().categories,
+  activeTab: "girls",
+  deferredPrompt: null,
+};
+
+const el = {};
+
+document.addEventListener("DOMContentLoaded", () => {
+  cacheElements();
+  initControls();
+  registerServiceWorker();
+  render();
+});
+
+function cacheElements() {
+  [
+    "eventName","sport","date","location","startTime","courts","matchDuration","breakMinutes",
+    "allowDrawsWrap","sportInfo","installBtn","resetStorageBtn",
+    "categoryName","teamsText","generateSystemBtn","resetResultsBtn",
+    "statTeams","statSystem","statFinished","shareStatus","downloadReportBtn","shareReportBtn",
+    "systemLabel","systemNotes","groupStandingsCard","groupStandings","mainStandingsCard","mainStandings",
+    "matchesCard","matchesList"
+  ].forEach(id => el[id] = document.getElementById(id));
+  el.tabs = Array.from(document.querySelectorAll(".tab"));
+}
+
+function readPersistedState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { settings: initialSettings, categories: initialCategories };
+    const parsed = JSON.parse(raw);
+    return {
+      settings: { ...initialSettings, ...(parsed.settings || {}) },
+      categories: Array.isArray(parsed.categories) && parsed.categories.length ? parsed.categories : initialCategories,
+    };
+  } catch {
+    return { settings: initialSettings, categories: initialCategories };
+  }
+}
+
+function persist() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({ settings: state.settings, categories: state.categories }));
+}
+
+function initControls() {
+  SPORTS.forEach((sport) => {
+    const option = document.createElement("option");
+    option.value = sport;
+    option.textContent = sport;
+    el.sport.appendChild(option);
+  });
+
+  bindInput(el.eventName, (v) => updateSettings("eventName", v));
+  bindInput(el.sport, (v) => updateSettings("sport", v));
+  bindInput(el.date, (v) => updateSettings("date", v));
+  bindInput(el.location, (v) => updateSettings("location", v));
+  bindInput(el.startTime, (v) => updateSettings("startTime", v));
+  bindInput(el.courts, (v) => updateSettings("courts", Math.max(1, Number(v) || 1)));
+  bindInput(el.matchDuration, (v) => updateSettings("matchDuration", Math.max(1, Number(v) || 1)));
+  bindInput(el.breakMinutes, (v) => updateSettings("breakMinutes", Math.max(0, Number(v) || 0)));
+  bindInput(el.categoryName, (v) => updateCategoryField(currentCategory().id, "name", v));
+  bindInput(el.teamsText, (v) => updateCategoryField(currentCategory().id, "teamsText", v));
+
+  document.querySelectorAll('input[name="allowDraws"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      updateSettings("allowDraws", radio.value === "true");
+    });
+  });
+
+  el.tabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      state.activeTab = tab.dataset.tab;
+      render();
+    });
+  });
+
+  el.generateSystemBtn.addEventListener("click", () => {
+    const category = currentCategory();
+    const teams = parseTeams(category.teamsText);
+    const generated = generateOptimalSystem(teams, state.settings);
+    updateCategory(category.id, {
+      teams,
+      matches: generated.matches,
+      systemType: generated.systemType,
+      systemLabel: generated.systemLabel,
+      systemNotes: generated.systemNotes,
+    });
+  });
+
+  el.resetResultsBtn.addEventListener("click", () => {
+    const category = currentCategory();
+    updateCategory(category.id, {
+      matches: category.matches.map((match) => ({ ...match, scoreHome: "", scoreAway: "" })),
+    });
+  });
+
+  el.downloadReportBtn.addEventListener("click", () => {
+    const payload = createReportPayload();
+    if (!payload) return;
+    const { blob, fileName } = buildReportFile(payload);
+    downloadBlob(blob, fileName);
+    setShareStatus("Poročilo je bilo preneseno na napravo.");
+  });
+
+  el.shareReportBtn.addEventListener("click", async () => {
+    const payload = createReportPayload();
+    if (!payload) return;
+    try {
+      const { blob, fileName, title } = buildReportFile(payload);
+      const shared = await shareFile(blob, fileName, title);
+      if (shared) {
+        setShareStatus("Odprlo se je sistemsko deljenje. Izberi Gmail, Mail ali drugo aplikacijo.");
+      } else {
+        downloadBlob(blob, fileName);
+        setShareStatus("Deljenje ni podprto v tem načinu. Dokument je bil prenesen in ga lahko deliš ročno.");
+      }
+    } catch (err) {
+      console.error(err);
+      setShareStatus("Deljenje ni uspelo. Poskusi znova ali najprej prenesi dokument.");
+    }
+  });
+
+  el.installBtn.addEventListener("click", async () => {
+    if (!state.deferredPrompt) return;
+    await state.deferredPrompt.prompt();
+    await state.deferredPrompt.userChoice;
+    state.deferredPrompt = null;
+    el.installBtn.disabled = true;
+  });
+
+  el.resetStorageBtn.addEventListener("click", () => {
+    if (!confirm("Ali želiš izbrisati vse lokalno shranjene podatke?")) return;
+    localStorage.removeItem(STORAGE_KEY);
+    state.settings = JSON.parse(JSON.stringify(initialSettings));
+    state.categories = JSON.parse(JSON.stringify(initialCategories));
+    state.activeTab = "girls";
+    render();
+  });
+
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    state.deferredPrompt = event;
+    el.installBtn.disabled = false;
+  });
+
+  window.addEventListener("appinstalled", () => {
+    state.deferredPrompt = null;
+    el.installBtn.disabled = true;
+  });
+}
+
+function bindInput(node, handler) {
+  node.addEventListener("input", (e) => handler(e.target.value));
+  node.addEventListener("change", (e) => handler(e.target.value));
+}
+
+function updateSettings(key, value) {
+  state.settings[key] = value;
+  persist();
+  render();
+}
+
+function updateCategoryField(categoryId, key, value) {
+  updateCategory(categoryId, { [key]: value });
+}
+
+function updateCategory(categoryId, patch) {
+  state.categories = state.categories.map((category) =>
+    category.id === categoryId ? { ...category, ...patch } : category
+  );
+  persist();
+  render();
+}
+
+function currentCategory() {
+  return state.categories.find((category) => category.id === state.activeTab) || state.categories[0];
+}
+
+function slugify(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/č/g, "c")
+    .replace(/š/g, "s")
+    .replace(/ž/g, "z")
+    .replace(/đ/g, "d")
+    .replace(/ć/g, "c")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function isSetSport(sport) {
+  return sport === "odbojka" || sport === "odbojka na mivki";
+}
+
+function statLabel(sport) {
+  return isSetSport(sport) ? "Seti" : "Rezultat";
+}
+
+function sportInfoText(settings) {
+  if (isSetSport(settings.sport)) {
+    return "Za odbojko in odbojko na mivki se rezultat vpisuje po setih. Tekma je zaključena, ko ena ekipa osvoji 2 seta.";
+  }
+  return "Za nogomet, rokomet in košarko se vpisuje končni rezultat tekme. Trajanje tekme vpliva na urnik, ne na način vnosa rezultata.";
+}
+
+function parseTeams(text) {
+  const rows = String(text || "").split("\n").map((line) => line.trim()).filter(Boolean);
+  const unique = [];
+  rows.forEach((name) => {
+    if (!unique.find((item) => item.toLowerCase() === name.toLowerCase())) unique.push(name);
+  });
+  return unique.map((name, index) => ({ id: index + 1, name }));
+}
+
+function parseValue(value) {
+  if (value === "") return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0) return null;
+  return n;
+}
+
+function sanitizeScoreInput(value, sport) {
+  const digits = String(value || "").replace(/[^0-9]/g, "");
+  return isSetSport(sport) ? digits.slice(0, 1) : digits.slice(0, 3);
+}
+
+function isFinished(match, sport, allowDraws) {
+  const a = parseValue(match.scoreHome);
+  const b = parseValue(match.scoreAway);
+  if (a === null || b === null) return false;
+  if (isSetSport(sport)) {
+    if (a === b) return false;
+    if (a !== 2 && b !== 2) return false;
+    return (a === 2 && (b === 0 || b === 1)) || (b === 2 && (a === 0 || a === 1));
+  }
+  if (!allowDraws && a === b) return false;
+  return true;
+}
+
+function winnerIdForMatch(match, sport, allowDraws) {
+  if (!isFinished(match, sport, allowDraws)) return null;
+  if (!match.homeId || !match.awayId) return null;
+  const a = Number(match.scoreHome);
+  const b = Number(match.scoreAway);
+  if (a === b) return null;
+  return a > b ? match.homeId : match.awayId;
+}
+
+function roundRobinRounds(teamIds) {
+  const ids = [...teamIds];
+  if (ids.length % 2 === 1) ids.push(0);
+  let rotation = [...ids];
+  const totalRounds = rotation.length - 1;
+  const half = rotation.length / 2;
+  const rounds = [];
+
+  for (let round = 0; round < totalRounds; round += 1) {
+    const pairs = [];
+    for (let i = 0; i < half; i += 1) {
+      const left = rotation[i];
+      const right = rotation[rotation.length - 1 - i];
+      if (left !== 0 && right !== 0) pairs.push([left, right]);
+    }
+    rounds.push({ roundLabel: `Krog ${round + 1}`, pairs });
+    rotation = [rotation[0], rotation[rotation.length - 1], ...rotation.slice(1, rotation.length - 1)];
+  }
+  return rounds;
+}
+
+function createMatches(definitions, courts) {
+  return definitions.map((definition, index) => ({
+    id: index + 1,
+    slot: Math.floor(index / Math.max(1, courts)) + 1,
+    court: (index % Math.max(1, courts)) + 1,
+    scoreHome: "",
+    scoreAway: "",
+    ...definition,
+  }));
+}
+
+function buildRoundRobinSystem(teams, settings) {
+  const defs = [];
+  roundRobinRounds(teams.map((team) => team.id)).forEach((round) => {
+    round.pairs.forEach(([homeId, awayId]) => {
+      defs.push({
+        phase: "Liga",
+        roundLabel: round.roundLabel,
+        group: "",
+        homeRef: { kind: "team", teamId: homeId },
+        awayRef: { kind: "team", teamId: awayId },
+      });
+    });
+  });
+
+  const notes = isSetSport(settings.sport)
+    ? [
+        "Vsaka ekipa igra z vsako ekipo.",
+        "Rezultat se vpisuje po setih. Tekma je zaključena, ko ena ekipa osvoji 2 seta.",
+        "Končni vrstni red se določi po številu zmag, nato medsebojni tekmi, razliki v setih in številu osvojenih setov.",
+      ]
+    : [
+        "Vsaka ekipa igra z vsako ekipo.",
+        "Rezultat se vpisuje kot končni številčni rezultat tekme.",
+        settings.allowDraws
+          ? "Neodločen rezultat je dovoljen. Razvrstitev se določi po točkah (zmaga 3, neodločeno 1), nato medsebojni tekmi, razliki v rezultatu in številu doseženih točk oziroma golov."
+          : "Neodločen rezultat ni dovoljen. Razvrstitev se določi po številu zmag, nato medsebojni tekmi, razliki v rezultatu in številu doseženih točk oziroma golov.",
+      ];
+
+  return {
+    systemType: "roundRobin",
+    systemLabel: "Sistem: vsak z vsakim",
+    systemNotes: notes,
+    matches: createMatches(defs, settings.courts),
+  };
+}
+
+function buildDirectFinalSystem(teams) {
+  return {
+    systemType: "directFinal",
+    systemLabel: "Sistem: neposredna tekma za 1. mesto",
+    systemNotes: ["Na tekmovanju sodelujeta dve ekipi, ki odigrata eno odločilno tekmo za končno razvrstitev."],
+    matches: createMatches([
+      {
+        phase: "Finale",
+        roundLabel: "Tekma za 1. mesto",
+        group: "",
+        homeRef: { kind: "team", teamId: teams[0].id },
+        awayRef: { kind: "team", teamId: teams[1].id },
+      },
+    ], 1),
+  };
+}
+
+function buildSixTeamGroupsSystem(teams, settings) {
+  const defs = [];
+  const groupA = teams.slice(0, 3);
+  const groupB = teams.slice(3, 6);
+  const roundsA = roundRobinRounds(groupA.map((team) => team.id));
+  const roundsB = roundRobinRounds(groupB.map((team) => team.id));
+
+  for (let i = 0; i < 3; i += 1) {
+    roundsA[i].pairs.forEach(([homeId, awayId]) => {
+      defs.push({ phase: "Skupinski del", roundLabel: roundsA[i].roundLabel, group: "A", homeRef: { kind: "team", teamId: homeId }, awayRef: { kind: "team", teamId: awayId } });
+    });
+    roundsB[i].pairs.forEach(([homeId, awayId]) => {
+      defs.push({ phase: "Skupinski del", roundLabel: roundsB[i].roundLabel, group: "B", homeRef: { kind: "team", teamId: homeId }, awayRef: { kind: "team", teamId: awayId } });
+    });
+  }
+
+  defs.push(
+    { phase: "Zaključni del", roundLabel: "Tekma za 5. mesto", group: "", homeRef: { kind: "groupRank", group: "A", rank: 3 }, awayRef: { kind: "groupRank", group: "B", rank: 3 } },
+    { phase: "Zaključni del", roundLabel: "Tekma za 3. mesto", group: "", homeRef: { kind: "groupRank", group: "A", rank: 2 }, awayRef: { kind: "groupRank", group: "B", rank: 2 } },
+    { phase: "Zaključni del", roundLabel: "Tekma za 1. mesto", group: "", homeRef: { kind: "groupRank", group: "A", rank: 1 }, awayRef: { kind: "groupRank", group: "B", rank: 1 } }
+  );
+
+  return {
+    systemType: "groups6",
+    systemLabel: "Sistem: 2 skupini po 3 ekipe + zaključne tekme",
+    systemNotes: ["Skupina A in skupina B igrata vsaka z vsako znotraj skupine.", "Po skupinskem delu sledijo tekme za 5., 3. in 1. mesto."],
+    matches: createMatches(defs, settings.courts),
+  };
+}
+
+function buildGroupsPlayoffSystem(teams, settings) {
+  const defs = [];
+  const split = Math.ceil(teams.length / 2);
+  const groupA = teams.slice(0, split);
+  const groupB = teams.slice(split);
+
+  roundRobinRounds(groupA.map((team) => team.id)).forEach((round) => {
+    round.pairs.forEach(([homeId, awayId]) => defs.push({ phase: "Skupinski del", roundLabel: round.roundLabel, group: "A", homeRef: { kind: "team", teamId: homeId }, awayRef: { kind: "team", teamId: awayId } }));
+  });
+  roundRobinRounds(groupB.map((team) => team.id)).forEach((round) => {
+    round.pairs.forEach(([homeId, awayId]) => defs.push({ phase: "Skupinski del", roundLabel: round.roundLabel, group: "B", homeRef: { kind: "team", teamId: homeId }, awayRef: { kind: "team", teamId: awayId } }));
+  });
+
+  defs.push(
+    { phase: "Polfinale", roundLabel: "Polfinale 1", group: "", homeRef: { kind: "groupRank", group: "A", rank: 1 }, awayRef: { kind: "groupRank", group: "B", rank: 2 } },
+    { phase: "Polfinale", roundLabel: "Polfinale 2", group: "", homeRef: { kind: "groupRank", group: "B", rank: 1 }, awayRef: { kind: "groupRank", group: "A", rank: 2 } },
+    { phase: "Zaključni del", roundLabel: "Tekma za 3. mesto", group: "", homeRef: { kind: "loser", matchId: 0 }, awayRef: { kind: "loser", matchId: 0 } },
+    { phase: "Zaključni del", roundLabel: "Tekma za 1. mesto", group: "", homeRef: { kind: "winner", matchId: 0 }, awayRef: { kind: "winner", matchId: 0 } }
+  );
+
+  const matches = createMatches(defs, settings.courts);
+  const semi1 = matches.find((match) => match.roundLabel === "Polfinale 1");
+  const semi2 = matches.find((match) => match.roundLabel === "Polfinale 2");
+  matches.forEach((match) => {
+    if (match.roundLabel === "Tekma za 3. mesto") {
+      match.homeRef = { kind: "loser", matchId: semi1 ? semi1.id : 0 };
+      match.awayRef = { kind: "loser", matchId: semi2 ? semi2.id : 0 };
+    }
+    if (match.roundLabel === "Tekma za 1. mesto") {
+      match.homeRef = { kind: "winner", matchId: semi1 ? semi1.id : 0 };
+      match.awayRef = { kind: "winner", matchId: semi2 ? semi2.id : 0 };
+    }
+  });
+
+  return {
+    systemType: "groupsPlayoff",
+    systemLabel: "Sistem: skupinski del + polfinale + zaključne tekme",
+    systemNotes: ["Ekipe se razdelijo v dve skupini.", "Po skupinskem delu se prvi dve ekipi iz vsake skupine uvrstita v polfinale.", "Nato sledita tekmi za 3. in 1. mesto."],
+    matches,
+  };
+}
+
+function generateOptimalSystem(teams, settings) {
+  if (teams.length < 2) {
+    return { systemType: null, systemLabel: "Premalo ekip", systemNotes: ["Za ustvarjanje sistema morata biti prijavljeni najmanj 2 ekipi."], matches: [] };
+  }
+  if (teams.length === 2) return buildDirectFinalSystem(teams);
+  if (teams.length <= 5) return buildRoundRobinSystem(teams, settings);
+  if (teams.length === 6) return buildSixTeamGroupsSystem(teams, settings);
+  return buildGroupsPlayoffSystem(teams, settings);
+}
+
+function addMinutes(time, minutesToAdd) {
+  const [hours, minutes] = String(time || "09:00").split(":").map(Number);
+  const total = hours * 60 + minutes + minutesToAdd;
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function slotRange(slot, settings) {
+  const offset = (slot - 1) * (Number(settings.matchDuration) + Number(settings.breakMinutes));
+  const start = addMinutes(settings.startTime, offset);
+  const end = addMinutes(start, Number(settings.matchDuration));
+  return `${start}–${end}`;
+}
+
+function buildStandings(teams, matches, sport, allowDraws) {
+  const rows = teams.map((team) => ({
+    teamId: team.id, name: team.name, played: 0, wins: 0, draws: 0, losses: 0, scoreFor: 0, scoreAgainst: 0, diff: 0, rankingPoints: 0,
+  }));
+  const byId = new Map(rows.map((row) => [row.teamId, row]));
+  matches.forEach((match) => {
+    if (!isFinished(match, sport, allowDraws)) return;
+    if (!match.homeId || !match.awayId) return;
+    const home = byId.get(match.homeId);
+    const away = byId.get(match.awayId);
+    if (!home || !away) return;
+    const hs = Number(match.scoreHome);
+    const as = Number(match.scoreAway);
+    home.played += 1; away.played += 1;
+    home.scoreFor += hs; home.scoreAgainst += as;
+    away.scoreFor += as; away.scoreAgainst += hs;
+    if (hs > as) { home.wins += 1; away.losses += 1; }
+    else if (as > hs) { away.wins += 1; home.losses += 1; }
+    else { home.draws += 1; away.draws += 1; }
+  });
+  rows.forEach((row) => {
+    row.diff = row.scoreFor - row.scoreAgainst;
+    row.rankingPoints = isSetSport(sport) ? row.wins : row.wins * 3 + row.draws;
+  });
+
+  function headToHeadWinner(teamAId, teamBId) {
+    const direct = matches.find((match) =>
+      match.homeId && match.awayId &&
+      ((match.homeId === teamAId && match.awayId === teamBId) || (match.homeId === teamBId && match.awayId === teamAId)) &&
+      isFinished(match, sport, allowDraws)
+    );
+    if (!direct) return null;
+    const hs = Number(direct.scoreHome);
+    const as = Number(direct.scoreAway);
+    if (hs === as) return null;
+    if (direct.homeId === teamAId) return hs > as ? teamAId : teamBId;
+    return hs > as ? teamBId : teamAId;
+  }
+
+  return [...rows].sort((x, y) => {
+    if (y.rankingPoints !== x.rankingPoints) return y.rankingPoints - x.rankingPoints;
+    const direct = headToHeadWinner(x.teamId, y.teamId);
+    if (direct === x.teamId) return -1;
+    if (direct === y.teamId) return 1;
+    if (y.diff !== x.diff) return y.diff - x.diff;
+    if (y.scoreFor !== x.scoreFor) return y.scoreFor - x.scoreFor;
+    return x.name.localeCompare(y.name, "sl");
+  });
+}
+
+function buildGroupStandings(category, settings) {
+  const groups = [...new Set(category.matches.map((match) => match.group).filter(Boolean))];
+  const result = {};
+  groups.forEach((group) => {
+    const groupMatches = category.matches.filter((match) => match.group === group && match.homeRef.kind === "team" && match.awayRef.kind === "team");
+    const ids = new Set();
+    groupMatches.forEach((match) => { ids.add(match.homeRef.teamId); ids.add(match.awayRef.teamId); });
+    const teams = category.teams.filter((team) => ids.has(team.id));
+    const flatMatches = groupMatches.map((match) => ({ ...match, homeId: match.homeRef.teamId, awayId: match.awayRef.teamId }));
+    result[group] = buildStandings(teams, flatMatches, settings.sport, settings.allowDraws);
+  });
+  return result;
+}
+
+function resolveRefToTeamId(ref, category, groupStandings, settings) {
+  if (!ref) return null;
+  if (ref.kind === "team") return ref.teamId;
+  if (ref.kind === "groupRank") {
+    const groupRows = groupStandings[ref.group] || [];
+    return groupRows[ref.rank - 1] ? groupRows[ref.rank - 1].teamId : null;
+  }
+  const sourceMatch = category.matches.find((match) => match.id === ref.matchId);
+  if (!sourceMatch || !isFinished(sourceMatch, settings.sport, settings.allowDraws)) return null;
+  const sourceResolved = {
+    ...sourceMatch,
+    homeId: resolveRefToTeamId(sourceMatch.homeRef, category, groupStandings, settings),
+    awayId: resolveRefToTeamId(sourceMatch.awayRef, category, groupStandings, settings),
+  };
+  const winnerId = winnerIdForMatch(sourceResolved, settings.sport, settings.allowDraws);
+  if (!winnerId || !sourceResolved.homeId || !sourceResolved.awayId) return null;
+  const loserId = winnerId === sourceResolved.homeId ? sourceResolved.awayId : sourceResolved.homeId;
+  return ref.kind === "winner" ? winnerId : loserId;
+}
+
+function resolveRefName(ref, category, groupStandings, settings) {
+  const id = resolveRefToTeamId(ref, category, groupStandings, settings);
+  if (id) {
+    const team = category.teams.find((row) => row.id === id);
+    return team ? team.name : "";
+  }
+  if (ref.kind === "groupRank") return `${ref.rank}. mesto skupine ${ref.group}`;
+  if (ref.kind === "winner") return `Zmagovalec tekme ${ref.matchId}`;
+  if (ref.kind === "loser") return `Poraženec tekme ${ref.matchId}`;
+  return "";
+}
+
+function buildResolvedMatches(category, groupStandings, settings) {
+  return category.matches.map((match) => ({
+    ...match,
+    homeId: resolveRefToTeamId(match.homeRef, category, groupStandings, settings),
+    awayId: resolveRefToTeamId(match.awayRef, category, groupStandings, settings),
+    homeName: resolveRefName(match.homeRef, category, groupStandings, settings),
+    awayName: resolveRefName(match.awayRef, category, groupStandings, settings),
+  }));
+}
+
+function buildFinalRanking(category, resolvedMatches, groupStandings, settings) {
+  if (category.systemType === "roundRobin" || category.systemType === "directFinal") {
+    return buildStandings(category.teams, resolvedMatches.filter((match) => match.homeId && match.awayId), settings.sport, settings.allowDraws);
+  }
+
+  if (category.systemType === "groups6") {
+    const labels = ["Tekma za 1. mesto", "Tekma za 3. mesto", "Tekma za 5. mesto"];
+    const ranking = [];
+    labels.forEach((label) => {
+      const match = resolvedMatches.find((item) => item.roundLabel === label);
+      if (!match || !match.homeId || !match.awayId || !isFinished(match, settings.sport, settings.allowDraws)) return;
+      const winnerId = winnerIdForMatch(match, settings.sport, settings.allowDraws);
+      if (!winnerId) return;
+      const loserId = winnerId === match.homeId ? match.awayId : match.homeId;
+      const winner = category.teams.find((team) => team.id === winnerId);
+      const loser = category.teams.find((team) => team.id === loserId);
+      const hs = Number(match.scoreHome);
+      const as = Number(match.scoreAway);
+      if (winner) ranking.push({ name: winner.name, played: 1, wins: 1, draws: 0, losses: 0, scoreFor: Math.max(hs, as), scoreAgainst: Math.min(hs, as) });
+      if (loser) ranking.push({ name: loser.name, played: 1, wins: 0, draws: 0, losses: 1, scoreFor: Math.min(hs, as), scoreAgainst: Math.max(hs, as) });
+    });
+    if (ranking.length) {
+      return ranking.map((row) => ({ ...row, diff: row.scoreFor - row.scoreAgainst, rankingPoints: isSetSport(settings.sport) ? row.wins : row.wins * 3 + row.draws }));
+    }
+  }
+
+  if (category.systemType === "groupsPlayoff") {
+    const labels = ["Tekma za 1. mesto", "Tekma za 3. mesto"];
+    const ranking = [];
+    labels.forEach((label) => {
+      const match = resolvedMatches.find((item) => item.roundLabel === label);
+      if (!match || !match.homeId || !match.awayId || !isFinished(match, settings.sport, settings.allowDraws)) return;
+      const winnerId = winnerIdForMatch(match, settings.sport, settings.allowDraws);
+      if (!winnerId) return;
+      const loserId = winnerId === match.homeId ? match.awayId : match.homeId;
+      const winner = category.teams.find((team) => team.id === winnerId);
+      const loser = category.teams.find((team) => team.id === loserId);
+      const hs = Number(match.scoreHome);
+      const as = Number(match.scoreAway);
+      if (winner) ranking.push({ name: winner.name, played: 1, wins: 1, draws: 0, losses: 0, scoreFor: Math.max(hs, as), scoreAgainst: Math.min(hs, as) });
+      if (loser) ranking.push({ name: loser.name, played: 1, wins: 0, draws: 0, losses: 1, scoreFor: Math.min(hs, as), scoreAgainst: Math.max(hs, as) });
+    });
+    if (ranking.length) {
+      return ranking.map((row) => ({ ...row, diff: row.scoreFor - row.scoreAgainst, rankingPoints: isSetSport(settings.sport) ? row.wins : row.wins * 3 + row.draws }));
+    }
+  }
+
+  const fallback = [];
+  Object.keys(groupStandings).forEach((group) => (groupStandings[group] || []).forEach((row) => fallback.push(row)));
+  return fallback;
+}
+
+function buildReportHtml(settings, category, groupStandings, resolvedMatches, ranking) {
+  const valueLabel = statLabel(settings.sport);
+  const notesHtml = category.systemNotes.map((note) => `<li>${note}</li>`).join("");
+  const rankingRows = ranking.map((row, index) =>
+    `<tr><td class="center">${index + 1}</td><td>${row.name}</td><td class="center">${row.played || 0}</td><td class="center">${row.wins || 0}</td><td class="center">${row.draws || 0}</td><td class="center">${row.losses || 0}</td><td class="center">${row.scoreFor || 0}:${row.scoreAgainst || 0}</td></tr>`
+  ).join("");
+
+  const matchesRows = resolvedMatches.map((match) =>
+    `<tr><td class="center">${match.id}</td><td>${slotRange(match.slot, settings)} • Igrišče ${match.court}</td><td>${match.roundLabel}</td><td>${match.homeName}</td><td class="center">${isFinished(match, settings.sport, settings.allowDraws) ? `${match.scoreHome}:${match.scoreAway}` : "—"}</td><td>${match.awayName}</td></tr>`
+  ).join("");
+
+  const teamsRows = category.teams.map((team, index) => `<tr><td class="center">${index + 1}</td><td>${team.name}</td></tr>`).join("");
+
+  const groupHtml = Object.keys(groupStandings).map((group) => {
+    const rows = groupStandings[group].map((row, index) =>
+      `<tr><td class="center">${index + 1}</td><td>${row.name}</td><td class="center">${row.played}</td><td class="center">${row.wins}</td><td class="center">${row.draws || 0}</td><td class="center">${row.losses}</td><td class="center">${row.scoreFor}:${row.scoreAgainst}</td></tr>`
+    ).join("");
+    return `<h3>Skupina ${group}</h3><table><thead><tr><th>Mesto</th><th>Ekipa</th><th>Tekme</th><th>Zmage</th><th>Neodločeno</th><th>Porazi</th><th>${valueLabel}</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }).join("");
+
+  return `
+    <h1>POROČILO TEKMOVANJA</h1>
+    <h2>${settings.eventName}</h2>
+    <p class="center"><strong>${category.name}</strong> • ${settings.sport} • ${settings.date || "datum ni vnesen"} • ${settings.location || "lokacija ni vnesena"}</p>
+    <p><strong>${category.systemLabel}</strong></p>
+    <ul>${notesHtml}</ul>
+    <h3>Končni vrstni red</h3>
+    <table>
+      <thead><tr><th>Mesto</th><th>Ekipa</th><th>Tekme</th><th>Zmage</th><th>Neodločeno</th><th>Porazi</th><th>${valueLabel}</th></tr></thead>
+      <tbody>${rankingRows}</tbody>
+    </table>
+    ${groupHtml}
+    <h3>Rezultati tekem</h3>
+    <table>
+      <thead><tr><th>Tekma</th><th>Termin</th><th>Faza</th><th>Ekipa 1</th><th>Rezultat</th><th>Ekipa 2</th></tr></thead>
+      <tbody>${matchesRows}</tbody>
+    </table>
+    <h3>Sodelujoče ekipe</h3>
+    <table>
+      <thead><tr><th>#</th><th>Ekipa</th></tr></thead>
+      <tbody>${teamsRows}</tbody>
+    </table>
+  `;
+}
+
+function buildDocHtml(content) {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Poročilo tekmovanja</title><style>body{font-family:'Times New Roman',serif;padding:24px;}h1,h2,h3{text-align:center;}table{width:100%;border-collapse:collapse;margin:18px 0;}th,td{border:1px solid #cfd8e3;padding:8px 10px;text-align:left;}th{background:#eaf2f8;}ul{margin-top:6px;} .center{text-align:center;}</style></head><body>${content}</body></html>`;
+}
+
+function buildReportFile(payload) {
+  const content = buildReportHtml(payload.settings, payload.category, payload.groupStandings, payload.resolvedMatches, payload.ranking);
+  const html = buildDocHtml(content);
+  const fileName = `${slugify(payload.settings.eventName)}_${slugify(payload.category.name)}_${slugify(payload.settings.date || "datum")}.doc`;
+  const blob = new Blob([html], { type: "application/msword" });
+  return { blob, fileName, title: `Poročilo tekmovanja – ${payload.settings.eventName} – ${payload.category.name}` };
+}
+
+function downloadBlob(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function shareFile(blob, fileName, title) {
+  if (!("share" in navigator)) return false;
+  const file = new File([blob], fileName, { type: "application/msword" });
+  if ("canShare" in navigator && navigator.canShare({ files: [file] })) {
+    await navigator.share({ title, text: title, files: [file] });
+    return true;
+  }
+  return false;
+}
+
+function createReportPayload() {
+  const category = currentCategory();
+  if (!category.matches.length) {
+    alert("Najprej ustvari sistem tekmovanja.");
+    return null;
+  }
+  const groupStandings = buildGroupStandings(category, state.settings);
+  const resolvedMatches = buildResolvedMatches(category, groupStandings, state.settings);
+  const ranking = buildFinalRanking(category, resolvedMatches, groupStandings, state.settings);
+  return { settings: state.settings, category, groupStandings, resolvedMatches, ranking };
+}
+
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.register("./service-worker.js").catch((err) => console.error("SW registration failed", err));
+}
+
+function setShareStatus(text) {
+  el.shareStatus.textContent = text || "";
+}
+
+function render() {
+  const category = currentCategory();
+  el.eventName.value = state.settings.eventName;
+  el.sport.value = state.settings.sport;
+  el.date.value = state.settings.date;
+  el.location.value = state.settings.location;
+  el.startTime.value = state.settings.startTime;
+  el.courts.value = state.settings.courts;
+  el.matchDuration.value = state.settings.matchDuration;
+  el.breakMinutes.value = state.settings.breakMinutes;
+  document.querySelector(`input[name="allowDraws"][value="${String(state.settings.allowDraws)}"]`).checked = true;
+  el.allowDrawsWrap.style.display = isSetSport(state.settings.sport) ? "none" : "flex";
+  el.sportInfo.textContent = sportInfoText(state.settings);
+  el.categoryName.value = category.name;
+  el.teamsText.value = category.teamsText;
+  el.tabs.forEach((tab) => tab.classList.toggle("active", tab.dataset.tab === state.activeTab));
+
+  const groupStandings = buildGroupStandings(category, state.settings);
+  const resolvedMatches = buildResolvedMatches(category, groupStandings, state.settings);
+  const ranking = buildFinalRanking(category, resolvedMatches, groupStandings, state.settings);
+
+  el.statTeams.textContent = String(category.teams.length);
+  el.statSystem.textContent = category.systemLabel || "Še ni ustvarjeno";
+  el.statFinished.textContent = `${category.matches.filter((match) => isFinished(match, state.settings.sport, state.settings.allowDraws)).length} / ${category.matches.length}`;
+
+  el.systemLabel.textContent = category.systemLabel || "Najprej vnesi ekipe in klikni ustvarjanje sistema.";
+  el.systemNotes.innerHTML = category.systemNotes.map((note) => `<li>${note}</li>`).join("");
+
+  renderGroupStandings(groupStandings);
+  renderMainStandings(ranking, category.systemType);
+  renderMatches(resolvedMatches);
+  persist();
+}
+
+function renderGroupStandings(groupStandings) {
+  const groups = Object.keys(groupStandings);
+  el.groupStandingsCard.hidden = groups.length === 0;
+  if (!groups.length) {
+    el.groupStandings.innerHTML = "";
+    return;
+  }
+  const valueLabel = statLabel(state.settings.sport);
+  el.groupStandings.innerHTML = groups.map((group) => {
+    const rows = groupStandings[group].map((row, index) => `
+      <tr>
+        <td>${index + 1}</td>
+        <td>${row.name}</td>
+        <td class="center">${row.wins}</td>
+        <td class="center">${row.draws || 0}</td>
+        <td class="center">${row.losses}</td>
+        <td class="center">${row.scoreFor}:${row.scoreAgainst}</td>
+      </tr>
+    `).join("");
+    return `
+      <div class="subcard">
+        <h3>Skupina ${group}</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>M</th><th>Ekipa</th><th>Z</th><th>N</th><th>P</th><th>${valueLabel}</th></tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderMainStandings(ranking, systemType) {
+  const show = (systemType === "roundRobin" || systemType === "directFinal") && ranking.length > 0;
+  el.mainStandingsCard.hidden = !show;
+  if (!show) {
+    el.mainStandings.innerHTML = "";
+    return;
+  }
+  const valueLabel = statLabel(state.settings.sport);
+  const rows = ranking.map((row, index) => `
+    <tr>
+      <td>${index + 1}</td>
+      <td>${row.name}</td>
+      <td class="center">${row.played || 0}</td>
+      <td class="center">${row.wins || 0}</td>
+      <td class="center">${row.draws || 0}</td>
+      <td class="center">${row.losses || 0}</td>
+      <td class="center">${row.scoreFor || 0}:${row.scoreAgainst || 0}</td>
+    </tr>
+  `).join("");
+  el.mainStandings.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>M</th><th>Ekipa</th><th>T</th><th>Z</th><th>N</th><th>P</th><th>${valueLabel}</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderMatches(matches) {
+  el.matchesCard.hidden = matches.length === 0;
+  if (!matches.length) {
+    el.matchesList.innerHTML = "";
+    return;
+  }
+  el.matchesList.innerHTML = "";
+  matches.forEach((match) => {
+    const ready = Boolean(match.homeId && match.awayId);
+    const wrap = document.createElement("div");
+    wrap.className = "match-card";
+
+    const header = document.createElement("div");
+    header.className = "match-meta";
+    header.innerHTML = `
+      <span class="pill">Tekma ${match.id}</span>
+      <span>${slotRange(match.slot, state.settings)}</span>
+      <span>•</span>
+      <span>Igrišče ${match.court}</span>
+      <span>•</span>
+      <span>${match.roundLabel}</span>
+      ${match.group ? `<span class="pill light">Skupina ${match.group}</span>` : ""}
+    `;
+
+    const body = document.createElement("div");
+    body.className = "match-body";
+
+    const home = document.createElement("div");
+    home.className = "team-name";
+    home.textContent = match.homeName;
+
+    const scoreWrap = document.createElement("div");
+    scoreWrap.className = "score-wrap";
+
+    const scoreHome = document.createElement("input");
+    scoreHome.type = "text";
+    scoreHome.className = "score-input";
+    scoreHome.value = match.scoreHome;
+    scoreHome.placeholder = isSetSport(state.settings.sport) ? "0-2" : "0";
+    scoreHome.disabled = !ready;
+    scoreHome.addEventListener("input", (e) => {
+      updateCategory(currentCategory().id, {
+        matches: currentCategory().matches.map((item) =>
+          item.id === match.id ? { ...item, scoreHome: sanitizeScoreInput(e.target.value, state.settings.sport) } : item
+        ),
+      });
+    });
+
+    const sep = document.createElement("span");
+    sep.className = "score-sep";
+    sep.textContent = ":";
+
+    const scoreAway = document.createElement("input");
+    scoreAway.type = "text";
+    scoreAway.className = "score-input";
+    scoreAway.value = match.scoreAway;
+    scoreAway.placeholder = isSetSport(state.settings.sport) ? "0-2" : "0";
+    scoreAway.disabled = !ready;
+    scoreAway.addEventListener("input", (e) => {
+      updateCategory(currentCategory().id, {
+        matches: currentCategory().matches.map((item) =>
+          item.id === match.id ? { ...item, scoreAway: sanitizeScoreInput(e.target.value, state.settings.sport) } : item
+        ),
+      });
+    });
+
+    scoreWrap.append(scoreHome, sep, scoreAway);
+
+    const away = document.createElement("div");
+    away.className = "team-name";
+    away.textContent = match.awayName;
+
+    body.append(home, scoreWrap, away);
+    wrap.append(header, body);
+
+    if (!ready) {
+      const note = document.createElement("div");
+      note.className = "note-warn";
+      note.textContent = "Ta tekma bo aktivna, ko bodo znane ekipe iz predhodne faze.";
+      wrap.append(note);
+    }
+
+    el.matchesList.appendChild(wrap);
+  });
+}
